@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <title>Ціп Ціріпчик — финал</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+  <style>
+    :root{color-scheme: dark;}
+    html,body{height:100%;margin:0;background:#101010;font-family:Arial,Helvetica,sans-serif}
+    canvas{display:block; background:#202020; touch-action:none; }
+    #hud{position:fixed;top:2vh;left:50%;transform:translateX(-50%);font-size:4.5vw;color:#fff;z-index:20;white-space:nowrap}
+    #soundBtn,#restartBtn{position:fixed;background:rgba(255,255,255,0.12);border:0;color:#fff;border-radius:10px;cursor:pointer;z-index:22}
+    #soundBtn{top:2vh;right:3vw;font-size:4vw;padding:0.8vh 1.2vw}
+    #restartBtn{display:none;top:50%;left:50%;transform:translate(-50%,-50%);font-size:5.5vw;padding:1.8vh 3vw;z-index:23}
+    #menu{position:fixed;inset:0;background:rgba(0,0,0,0.9);display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:25}
+    #menu h1{font-size:10vw;margin:0 0 4vh;color:orange;text-shadow:0 4px 12px rgba(0,0,0,0.6)}
+    #menu button{font-size:6vw;padding:2vh 4vw;border-radius:12px;border:0;background:orange;color:#fff;cursor:pointer}
+    @media(min-width:800px){
+      #hud{font-size:20px}
+      #soundBtn{font-size:16px}
+      #restartBtn{font-size:22px}
+      #menu h1{font-size:64px}
+      #menu button{font-size:28px}
+    }
+  </style>
+</head>
+<body>
+  <div id="hud">Очки: 0 | Рекорд: 0</div>
+  <button id="soundBtn">🔊</button>
+  <button id="restartBtn">Перезапуск</button>
+
+  <div id="menu">
+    <h1>Ціп Ціріпчик</h1>
+    <button id="startBtn">Играть</button>
+  </div>
+
+  <canvas id="gameCanvas"></canvas>
+
+  <script>
+  /* ---------- Настройка canvas (с учётом DPR) ---------- */
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+
+  function resizeCanvas() {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const dpr = window.devicePixelRatio || 1;
+
+    // CSS размер (как видит пользователь)
+    canvas.style.width = w + 'px';
+    canvas.style.height = h + 'px';
+
+    // внутренний pixmap для чёткой отрисовки на Retina
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+
+    // масштабируем контекст обратно в CSS-пиксели
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // пересчитать игровые размеры (используем CSS-пиксели w,h)
+    gameWidth = w;
+    gameHeight = h;
+
+    basket.width = gameWidth * 0.15;
+    basket.height = Math.max(32, basket.width * 0.55);
+    // центр по X
+    basket.x = (gameWidth - basket.width) / 2;
+    // отступ от низа — либо 3% высоты, либо 16px минимум
+    const bottomGap = Math.max(16, Math.round(gameHeight * 0.03));
+    // обязательно ставим в видимую область
+    basket.y = gameHeight - basket.height - bottomGap;
+    basket.speed = Math.max(6, gameWidth * 0.05);
+
+    objectSize = Math.max(28, gameWidth * 0.10);
+  }
+
+  window.addEventListener('resize', resizeCanvas);
+
+  /* ---------- Глобальные переменные ---------- */
+  let gameWidth = window.innerWidth;
+  let gameHeight = window.innerHeight;
+  let objectSize = 50;
+
+  // Спрайты (положи рядом с index.html: chick.png, chick_bad.png, basket.png, music.mp3)
+  const chickImg = new Image(); chickImg.src = 'chick.png';
+  const badChickImg = new Image(); badChickImg.src = 'chick_bad.png';
+  const basketImg = new Image(); basketImg.src = 'basket.png';
+
+  // музыка
+  const bgMusic = new Audio('music.mp3');
+  bgMusic.loop = true;
+  let musicEnabled = true;
+  bgMusic.play().catch(()=>{}); // автозапуск может быть заблокирован, это ок
+
+  // HUD / кнопки
+  const hud = document.getElementById('hud');
+  const soundBtn = document.getElementById('soundBtn');
+  const restartBtn = document.getElementById('restartBtn');
+  const startBtn = document.getElementById('startBtn');
+  const menu = document.getElementById('menu');
+
+  soundBtn.addEventListener('click', ()=>{
+    if(musicEnabled){ bgMusic.pause(); soundBtn.textContent='🔇'; }
+    else { bgMusic.play().catch(()=>{}); soundBtn.textContent='🔊'; }
+    musicEnabled = !musicEnabled;
+  });
+
+  // рекорд
+  let highscore = parseInt(localStorage.getItem('highscore') || '0', 10);
+
+  // корзина
+  const basket = { x:0, y:0, width:0, height:0, speed:0, shake:0 };
+
+  // игровые данные
+  let score = 0;
+  let gameOver = false;
+  let objects = [];
+
+  function createObject(isBad=false){
+    return {
+      x: Math.random() * Math.max(0, (gameWidth - objectSize)),
+      y: -objectSize - Math.random()*50,
+      size: objectSize,
+      speed: 2 + Math.random()*2.2,
+      bad: !!isBad,
+      angle: 0
+    };
+  }
+
+  function updateHUD(){
+    hud.textContent = `Очки: ${score} | Рекорд: ${highscore}`;
+  }
+
+  function resetGame(){
+    score = 0;
+    gameOver = false;
+    restartBtn.style.display = 'none';
+    resizeCanvas();
+    objects = [ createObject(false) ];
+    updateHUD();
+    requestAnimationFrame(loop);
+  }
+
+  restartBtn.addEventListener('click', ()=>{
+    menu.style.display = 'none';
+    resetGame();
+  });
+
+  startBtn.addEventListener('click', ()=>{
+    menu.style.display = 'none';
+    resetGame();
+  });
+
+  // управление клавишами (ПК)
+  document.addEventListener('keydown', (e)=>{
+    if(gameOver) return;
+    if(e.key === 'ArrowLeft') basket.x -= basket.speed;
+    if(e.key === 'ArrowRight') basket.x += basket.speed;
+    // границы
+    if(basket.x < 0) basket.x = 0;
+    if(basket.x + basket.width > gameWidth) basket.x = gameWidth - basket.width;
+  });
+
+  // тач управление
+  canvas.addEventListener('touchmove', (e)=>{
+    if(e.touches.length === 0) return;
+    const t = e.touches[0];
+    const rect = canvas.getBoundingClientRect();
+    const tx = t.clientX - rect.left;
+    basket.x = tx - basket.width/2;
+    if(basket.x < 0) basket.x = 0;
+    if(basket.x + basket.width > gameWidth) basket.x = gameWidth - basket.width;
+    e.preventDefault();
+  }, {passive:false});
+
+  /* ---------- Рисование корзины и объектов ---------- */
+  function drawBasket(){
+    ctx.save();
+    if(basket.shake > 0){
+      const offset = Math.sin(basket.shake * 12) * Math.min(8, basket.width*0.06);
+      ctx.translate(offset, 0);
+      basket.shake = Math.max(0, basket.shake - 0.12);
+    }
+    // если картинка корзины загрузилась — рисуем её, иначе временный прямоугольник
+    if(basketImg.complete && basketImg.naturalWidth !== 0){
+      ctx.drawImage(basketImg, basket.x, basket.y, basket.width, basket.height);
+    } else {
+      ctx.fillStyle = 'orange';
+      ctx.fillRect(basket.x, basket.y, basket.width, basket.height);
+    }
+    ctx.restore();
+  }
+
+  function drawObject(obj){
+    if(obj.bad){
+      ctx.save();
+      ctx.translate(obj.x + obj.size/2, obj.y + obj.size/2);
+      obj.angle += 0.08;
+      ctx.rotate(obj.angle);
+      if(badChickImg.complete && badChickImg.naturalWidth !== 0){
+        ctx.drawImage(badChickImg, -obj.size/2, -obj.size/2, obj.size, obj.size);
+      } else {
+        ctx.fillStyle = 'black';
+        ctx.fillRect(-obj.size/2, -obj.size/2, obj.size, obj.size);
+      }
+      ctx.restore();
+    } else {
+      if(chickImg.complete && chickImg.naturalWidth !== 0){
+        ctx.drawImage(chickImg, obj.x, obj.y, obj.size, obj.size);
+      } else {
+        ctx.fillStyle = 'yellow';
+        ctx.fillRect(obj.x, obj.y, obj.size, obj.size);
+      }
+    }
+  }
+
+  function endGame(msg){
+    gameOver = true;
+    if(score > highscore){
+      highscore = score;
+      localStorage.setItem('highscore', String(highscore));
+    }
+    updateHUD();
+    setTimeout(()=> alert(msg + ' Очки: ' + score), 50);
+    restartBtn.style.display = 'block';
+  }
+
+  /* ---------- Основной цикл ---------- */
+  function loop(){
+    if(gameOver) return;
+    // очистка
+    ctx.clearRect(0,0,gameWidth,gameHeight);
+
+    // обновляем объекты
+    for(let i=0;i<objects.length;i++){
+      const obj = objects[i];
+      obj.y += obj.speed;
+
+      // проверка столкновения с корзиной
+      if(obj.y + obj.size >= basket.y &&
+         obj.x + obj.size > basket.x &&
+         obj.x < basket.x + basket.width){
+        if(obj.bad){
+          endGame('Ты поймал плохого цыплёнка!');
+          return;
+        } else {
+          score++;
+          basket.shake = 1.4;
+          objects[i] = createObject(Math.random() < 0.20);
+          updateHUD();
+        }
+      }
+
+      // если упал мимо
+      if(obj.y > gameHeight){
+        if(!obj.bad){
+          endGame('Ты пропустил хорошего цыплёнка!');
+          return;
+        } else {
+          objects[i] = createObject(Math.random() < 0.20);
+        }
+      }
+
+      drawObject(obj);
+    }
+
+    drawBasket();
+    requestAnimationFrame(loop);
+  }
+
+  /* ---------- Инициализация ---------- */
+  // корректный initial resize + HUD
+  resizeCanvas();
+  updateHUD();
+
+  // стартовать только после загрузки необходимого изображения меню/худ — но игра стартует кнопкой
+  // показываем меню сразу (по дизайну)
+  // если пользователь закроет меню — resetGame запустит loop
+
+  // подстраховка: если пользователь нажмёт start до загрузки изображений — всё будет работать (есть fallback)
+  </script>
+</body>
+</html>
